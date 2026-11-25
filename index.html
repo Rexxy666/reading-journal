@@ -91,8 +91,22 @@
     background: transparent; color: inherit; font: 500 13px/1 var(--sans); cursor: pointer; opacity: .75;
   }
   .nav-login:hover { opacity: 1; }
-  /* 只有主人（登入且通過權限確認）才看得到編輯入口；資料庫規則另外把關 */
+  /* 登入的成員（熊、丁）才看得到編輯入口；別人的書只能看。資料庫規則另外把關 */
   body.rj-ro #nav-add, body.rj-ro #add-book-btn, body.rj-ro .add-chapter-btn, body.rj-ro .danger-zone { display: none !important; }
+  body.rj-foreign #nav-add, body.rj-foreign .add-chapter-btn, body.rj-foreign .danger-zone { display: none !important; }
+
+  /* 成員小頭像 */
+  .rj-av {
+    display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+    width: 18px; height: 18px; border-radius: 50%;
+    font: 700 10px/1 var(--serif); color: #fff; letter-spacing: 0;
+    vertical-align: -4px; margin-right: 6px;
+    box-shadow: 0 0 0 1.5px var(--surface, #fff);
+  }
+  .rj-av-bear { background: #993C1D; }
+  .rj-av-ding { background: #2F6F7E; }
+  .rj-av-lg { width: 22px; height: 22px; font-size: 12px; vertical-align: -6px; }
+  .nav-login .rj-av { margin-right: 5px; vertical-align: -5px; }
   .nav-ai:active { background: var(--red-mid); }
 
   /* ── VIEWS ── */
@@ -1486,7 +1500,7 @@
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1.8l1.5 3.9 3.9 1.5-3.9 1.5L8 12.6 6.5 8.7 2.6 7.2l3.9-1.5L8 1.8z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M12.6 11.4l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6.6-1.5z" fill="currentColor"/></svg>
       <span>助理</span>
     </button>
-    <button class="nav-login" id="nav-login" type="button" onclick="rjLoginClick()" title="主人登入後才能編輯">登入</button>
+    <button class="nav-login" id="nav-login" type="button" onclick="rjLoginClick()" title="登入後才能編輯自己的書">登入</button>
     <button class="nav-btn" id="nav-add" onclick="navAdd()">&#43;</button>
   </div>
 </nav>
@@ -1640,36 +1654,81 @@ const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
 const DATA_DOC = doc(db, 'journal', 'main');
 
-/* ─────────── 主人登入（只有主人能寫入；其他人只能看）─────────── */
+/* ─────────── 成員登入：熊、丁各自管自己的書；沒登入只能看 ───────────
+   熊的書存在 journal/main，丁的書存在 journal/ding；資料庫規則各自只讓本人寫。 */
+const MEMBERS = {
+  bear: { name: '熊' },
+  ding: { name: '丁', email: 'swhy.ting@gmail.com' }
+};
+const LEGACY_DING_TITLES = ['納瓦爾'];   // 丁的書在搬家前還放在熊的資料裡，用書名認領
+const DING_DOC = doc(db, 'journal', 'ding');
 const auth = getAuth(app);
-let _isOwner = false;
-let _quietWrites = false;   // 開機時的自動整理：訪客寫不進去時不跳提示
-async function rjCheckOwner(user) {
-  if (!user) return false;
-  try { return (await getDoc(doc(db, 'config', 'owner'))).exists(); }  // 規則只讓主人讀這份
-  catch (e) { return false; }
+let _me = null;            // 'bear' | 'ding' | null（沒登入或沒權限）
+let _isOwner = false;      // = 熊（總複習成績、知識庫等只屬於熊的功能沿用這個判斷）
+let _quietWrites = false;  // 開機時的自動整理：沒權限時不跳提示
+let _mainRaw = { books: [] };
+let _dingRaw = { books: [] };
+
+function avatarHTML(owner, big) {
+  const m = MEMBERS[owner] || MEMBERS.bear;
+  return `<span class="rj-av rj-av-${owner in MEMBERS ? owner : 'bear'}${big ? ' rj-av-lg' : ''}" title="${m.name}的書">${m.name}</span>`;
+}
+function isLegacyDing(b) {
+  return b && (b.owner === 'ding' || LEGACY_DING_TITLES.some(t => (b.title || '').includes(t)));
+}
+function canEdit(book) {
+  return !!(_me && book && (book._owner || 'bear') === _me);
+}
+
+async function rjWhoAmI(user) {
+  if (!user) return null;
+  try { if ((await getDoc(doc(db, 'config', 'owner'))).exists()) return 'bear'; }  // 規則只讓熊讀這份
+  catch (e) {}
+  if ((user.email || '').toLowerCase() === MEMBERS.ding.email) return 'ding';
+  return null;
 }
 function rjApplyAuth(user) {
-  document.body.classList.toggle('rj-ro', !_isOwner);
+  document.body.classList.toggle('rj-ro', !_me);
   const b = document.getElementById('nav-login');
   if (!b) return;
-  b.textContent = !user ? '登入' : (_isOwner ? '主人 · 登出' : '登出');
-  b.title = !user ? '主人登入後才能編輯' : (user.email || '') + (_isOwner ? '' : '（這個帳號沒有編輯權限）');
+  b.innerHTML = !user ? '登入' : (_me ? avatarHTML(_me) + '登出' : '登出');
+  b.title = !user ? '登入後才能編輯自己的書' : (user.email || '') + (_me ? '' : '（這個帳號沒有編輯權限）');
+  rjApplyBookPerm();
+}
+// 在書本／章節頁：不是自己的書就藏起編輯入口
+function rjApplyBookPerm() {
+  const inBook = state && (state.view === 'book' || state.view === 'chapter');
+  document.body.classList.toggle('rj-foreign', !!(inBook && !canEdit(currentBook())));
+}
+// 丁第一次登入：把還放在熊資料裡的丁的書搬到 journal/ding
+async function rjEnsureDingDoc() {
+  try {
+    const snap = await getDoc(DING_DOC);
+    if (snap.exists()) { _dingRaw = snap.data(); return; }
+    const legacy = (_mainRaw.books || []).filter(isLegacyDing).map(b => ({ ...b, owner: 'ding' }));
+    _dingRaw = { books: legacy };
+    await setDoc(DING_DOC, _dingRaw);
+  } catch (e) { console.warn('ding doc init failed', e); }
 }
 const authReady = new Promise((resolve) => {
   let first = true;
   onAuthStateChanged(auth, async (user) => {
-    _isOwner = await rjCheckOwner(user);
+    _me = await rjWhoAmI(user);
+    _isOwner = _me === 'bear';
+    if (_me === 'ding') { await loadData(); await rjEnsureDingDoc(); composeCache(); }
     rjApplyAuth(user);
     if (first) { first = false; resolve(); }
-    else if (_isOwner) { try { await seedAndMigrate(); } catch (e) {} }
+    else {
+      if (_isOwner) { try { await seedAndMigrate(); } catch (e) {} }
+      rjRerender();
+    }
   });
 });
 window.rjLoginClick = async () => {
   try {
     if (auth.currentUser) { await signOut(auth); showToast('已登出，現在是唯讀模式'); return; }
     await signInWithPopup(auth, new GoogleAuthProvider());
-    setTimeout(() => showToast(_isOwner ? '✓ 已登入，可以編輯了' : '這個帳號沒有編輯權限，只能瀏覽'), 400);
+    setTimeout(() => showToast(_me ? `✓ 嗨 ${MEMBERS[_me].name}，可以編輯你的書了` : '這個帳號沒有編輯權限，只能瀏覽'), 500);
   } catch (e) {
     console.warn('login failed', e);
     if (e && e.code !== 'auth/popup-closed-by-user') showToast('⚠️ 登入失敗：' + (e.code || e.message));
@@ -1677,30 +1736,56 @@ window.rjLoginClick = async () => {
 };
 
 /* ─────────── IN-MEMORY CACHE ─────────── */
+// _cache.books = 熊的書 + 丁的書；每本書帶 _owner（只在記憶體，不寫回資料庫）
 let _cache = { books: [] };
+
+function composeCache() {
+  const dingBooks = (_dingRaw.books || []).map(b => ({ ...b, _owner: 'ding' }));
+  const dingIds = new Set(dingBooks.map(b => b.id));
+  const mainBooks = (_mainRaw.books || [])
+    .filter(b => !dingIds.has(b.id))   // 已搬到丁那邊的，以丁那份為準
+    .map(b => ({ ...b, _owner: isLegacyDing(b) ? 'ding' : 'bear', _fromMain: true }));
+  _cache = { ..._mainRaw, books: [...mainBooks, ...dingBooks] };
+  return _cache;
+}
+function stripBook(b) {
+  const { _owner, _fromMain, ...rest } = b;
+  return rest;
+}
 
 async function loadData() {
   try {
-    const snap = await getDoc(DATA_DOC);
-    if (snap.exists()) _cache = snap.data();
-    else _cache = { books: [] };
+    const [m, d] = await Promise.all([getDoc(DATA_DOC), getDoc(DING_DOC).catch(() => null)]);
+    _mainRaw = m.exists() ? m.data() : { books: [] };
+    _dingRaw = d && d.exists() ? d.data() : { books: [] };
   } catch(e) {
     console.warn('Firebase read failed, using cache', e);
   }
-  return _cache;
+  return composeCache();
 }
 
 async function saveData(data) {
-  if (!_isOwner) {
-    if (!_quietWrites) { showToast('🔒 主人登入後才能編輯'); loadData().then(() => { if (state.view === 'home') renderHome(); else if (state.view === 'book') renderBook(); }); }
+  if (!_me) {
+    if (!_quietWrites) { showToast('🔒 登入後才能編輯'); loadData().then(rjRerender); }
     return;
   }
   _cache = data;
   try {
-    await setDoc(DATA_DOC, data);
+    if (_me === 'bear') {
+      // 熊的書，加上還沒搬家的丁的書（原樣保留，熊不會改到它）
+      const dingIds = new Set((_dingRaw.books || []).map(b => b.id));
+      const keep = data.books.filter(b => (b._owner || 'bear') === 'bear' || (b._fromMain && b._owner === 'ding' && !dingIds.has(b.id)));
+      const { books, ...rest } = data;
+      _mainRaw = { ...rest, books: keep.map(stripBook) };
+      await setDoc(DATA_DOC, _mainRaw);
+    } else {
+      const mine = data.books.filter(b => b._owner === _me).map(b => ({ ...stripBook(b), owner: _me }));
+      _dingRaw = { books: mine };
+      await setDoc(DING_DOC, _dingRaw);
+    }
   } catch(e) {
     console.error('Firebase write failed', e);
-    showToast('⚠️ 儲存失敗，請檢查網路');
+    showToast(e && e.code === 'permission-denied' ? '🔒 沒有權限改這本書' : '⚠️ 儲存失敗，請檢查網路');
   }
 }
 
@@ -1708,23 +1793,28 @@ function uid() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 }
 
+function rjRerender() {
+  if (state.view === 'home') renderHome();
+  else if (state.view === 'book') renderBook();
+  else if (state.view === 'chapter') {
+    // 助理在畫面上改了這一章 → 原地更新，不跳回頂端
+    const y = window.scrollY;
+    renderChapter();
+    if (state.chapterTab === 'viz') renderChapterViz();
+    window.scrollTo(0, y);
+  }
+  rjApplyBookPerm();
+}
+
 /* ─────────── REAL-TIME SYNC ─────────── */
 function startRealtimeSync() {
   onSnapshot(DATA_DOC, (snap) => {
-    if (snap.exists()) {
-      _cache = snap.data();
-      // Re-render current view silently
-      if (state.view === 'home') renderHome();
-      else if (state.view === 'book') renderBook();
-      else if (state.view === 'chapter') {
-        // 助理在畫面上改了這一章 → 原地更新，不跳回頂端
-        const y = window.scrollY;
-        renderChapter();
-        if (state.chapterTab === 'viz') renderChapterViz();
-        window.scrollTo(0, y);
-      }
-    }
+    if (snap.exists()) { _mainRaw = snap.data(); composeCache(); rjRerender(); }
   }, (err) => console.warn('Snapshot error', err));
+  onSnapshot(DING_DOC, (snap) => {
+    _dingRaw = snap.exists() ? snap.data() : { books: [] };
+    composeCache(); rjRerender();
+  }, (err) => console.warn('Ding snapshot error', err));
 
   // 版面樣式層（agentXagent 助理在畫面上調整的樣式，存在 journal/style，可審核、可復原）
   onSnapshot(doc(db, 'journal', 'style'), (snap) => {
@@ -3683,7 +3773,7 @@ async function seedAndMigrate() {
   if (migrateMensa(data)) changed = true;
   if (migrateZeroToOne(data)) changed = true;
 
-  if (changed) await saveData(data);
+  if (changed && _isOwner) await saveData(data);   // 自動補章節只寫熊的資料
   return data;
 }
 
@@ -3703,6 +3793,7 @@ window.AXA = {
 function showView(name, pushHistory = true) {
   if (pushHistory) state.history.push(state.view);
   state.view = name;
+  rjApplyBookPerm();
   document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
   document.getElementById('view-' + name).classList.add('active');
 
@@ -3816,7 +3907,7 @@ function renderHome() {
         ${bookCover(book) ? `<div class="book-cover"><img src="${esc(bookCover(book))}" alt="《${esc(book.title)}》封面" loading="lazy"></div>` : '<div class="book-spine"></div>'}
         <div class="book-card-body">
           <div class="book-card-title">${esc(book.title)}</div>
-          <div class="book-card-meta">${book.author ? esc(book.author) + '　' : ''}${book.chapters.length} 篇心得</div>
+          <div class="book-card-meta">${avatarHTML(book._owner || 'bear')}${book.author ? esc(book.author) + '　' : ''}${book.chapters.length} 篇心得</div>
           <div class="book-card-chapters">
             ${book.chapters.slice(0,4).map(c => `<span class="chapter-pill">${esc(c.title)}</span>`).join('')}
             ${book.chapters.length > 4 ? `<span class="chapter-pill">+${book.chapters.length - 4}</span>` : ''}
@@ -3845,7 +3936,7 @@ function renderBook() {
       ${bookCover(book) ? `<img class="book-cover-lg" src="${esc(bookCover(book))}" alt="《${esc(book.title)}》封面">` : `<div class="book-seal">${sealText(book.title)}</div>`}
       <div class="book-detail-info">
         <div class="book-detail-title">${esc(book.title)}</div>
-        <div class="book-detail-sub">${book.author ? esc(book.author) + '　' : ''}${book.chapters.length} 篇心得</div>
+        <div class="book-detail-sub">${avatarHTML(book._owner || 'bear', true)}${MEMBERS[book._owner || 'bear'].name}的書　${book.author ? esc(book.author) + '　' : ''}${book.chapters.length} 篇心得</div>
       </div>
     </div>
     ${book.link ? `<a class="book-link-btn" href="${esc(book.link)}" target="_blank" rel="noopener">&#128279; 前往策略模擬網站</a>` : ''}
@@ -3972,7 +4063,8 @@ async function saveBook() {
   const title = document.getElementById('input-book-title').value.trim();
   if (!title) { showToast('請輸入書名'); return; }
   const data = _cache;
-  data.books.push({ id: uid(), title, author: document.getElementById('input-book-author').value.trim(), createdAt: new Date().toISOString(), chapters: [] });
+  if (!_me) { showToast('🔒 登入後才能新增書'); return; }
+  data.books.push({ id: uid(), title, author: document.getElementById('input-book-author').value.trim(), createdAt: new Date().toISOString(), chapters: [], _owner: _me });
   await saveData(data);
   renderHome();
   showToast('📚 已新增「' + title + '」');
@@ -3989,6 +4081,7 @@ function showAddChapter() {
 }
 
 async function saveChapter() {
+  if (!canEdit(currentBook())) { showToast('🔒 只能改自己的書'); return; }
   const title = document.getElementById('input-chapter-title').value.trim();
   const notes = document.getElementById('input-chapter-notes').value.trim();
   if (!title) { showToast('請輸入章節名稱'); return; }
@@ -4029,6 +4122,7 @@ function showEditChapter() {
 }
 
 async function updateChapter() {
+  if (!canEdit(currentBook())) { showToast('🔒 只能改自己的書'); return; }
   const title = document.getElementById('edit-chapter-title').value.trim();
   const notes = document.getElementById('edit-chapter-notes').value.trim();
   if (!title) { showToast('請輸入章節名稱'); return; }
@@ -4063,6 +4157,7 @@ async function updateChapter() {
 async function deleteCurrentBook() {
   const book = currentBook();
   if (!book) return;
+  if (!canEdit(currentBook())) { showToast('🔒 只能改自己的書'); return; }
   if (!confirm('確定刪除《' + book.title + '》及所有章節心得？')) return;
   const data = _cache;
   data.books = data.books.filter(b => b.id !== state.bookId);
@@ -4077,6 +4172,7 @@ async function deleteCurrentBook() {
 async function deleteCurrentChapter() {
   const ch = currentChapter();
   if (!ch) return;
+  if (!canEdit(currentBook())) { showToast('🔒 只能改自己的書'); return; }
   if (!confirm('確定刪除「' + ch.title + '」的心得？')) return;
   const data = _cache;
   const book = data.books.find(b => b.id === state.bookId);
@@ -4794,7 +4890,7 @@ function buildKnowledgeMarkdown(data) {
 }
 
 function exportKnowledge() {
-  const md = buildKnowledgeMarkdown(_cache);
+  const md = buildKnowledgeMarkdown({ ..._cache, books: (_cache.books || []).filter(b => (b._owner || 'bear') === 'bear') });   // 知識庫只收熊的書
   try {
     const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -4890,7 +4986,7 @@ async function qzLoadData() {
 
 async function qzSave(silent) {
   try { localStorage.setItem(QZ_LS, JSON.stringify(qzData)); } catch (e) {}
-  if (!_isOwner) return;   // 訪客的成績只存在自己的裝置，不蓋掉主人的紀錄
+  if (!_isOwner) return;   // 總複習是熊的題庫：其他人的成績只存在自己的裝置，不蓋掉熊的紀錄
   try {
     await setDoc(QUIZ_DOC, qzData);
   } catch (e) {
@@ -5000,7 +5096,7 @@ function qzRenderLobby() {
   // 題庫涵蓋檢查：App 裡有、題庫還沒題目的章節
   const covered = new Set((qzBank || []).map(q => q.b + '#' + q.ct));
   const missing = [];
-  (_cache.books || []).forEach(b => (b.chapters || []).forEach(c => {
+  (_cache.books || []).filter(b => (b._owner || 'bear') === 'bear').forEach(b => (b.chapters || []).forEach(c => {
     if (!covered.has(b.title + '#' + c.title)) missing.push(`《${b.title}》${c.title}`);
   }));
   const warnHtml = missing.length
