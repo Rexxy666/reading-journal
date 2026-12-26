@@ -194,7 +194,7 @@ let ytBlocked=false,ytP;const ytApi=()=>ytP??=new Promise((ok,no)=>{
 });
 const ytFail=()=>{ytP=null;ytBlocked=true;$('ytnote').textContent='這個頁面目前連不到 YouTube（Claude 的預覽和直接點開檔案都會被擋）。放上 GitHub Pages 之類的網址後就能用；這裡先用示範曲或音樂檔試手感。';toast('這裡連不到 YouTube，放上自己的網址後就能用')};
 const ytTitle=async t=>{try{const j=await(await fetch('https://www.youtube.com/oembed?format=json&url='+encodeURIComponent('https://www.youtube.com/watch?v='+t.vid))).json();if(j.title){t.title=j.title;t.by=j.author_name;saveLib();draw()}}catch{}};
-const YERR={2:'連結格式不對',5:'播放器出錯',100:'影片不存在或是私人的',101:'版權方不開放嵌入播放',150:'版權方不開放嵌入播放',153:'YouTube 認不出這個網頁的來源，要放在正式網址上'};
+const YERR={2:'連結格式不對',5:'播放器出錯',100:'影片不存在或是私人的',101:'這首限制在外部網站播放',150:'這首限制在外部網站播放',153:'YouTube 認不出這個網頁的來源，要放在正式網址上'};
 
 /* ---------- 唱盤 ---------- */
 class Deck{
@@ -234,7 +234,7 @@ class Deck{
  }
  mkPlayer(){return this.pp??=new Promise(ok=>{this.player=new YT.Player(this.id+'-yt',{width:'100%',height:'236',playerVars:{playsinline:1,rel:0,origin:location.origin},events:{onReady:()=>ok(),
   onStateChange:e=>{if(!this.yt)return;this.playing=e.data===1||(e.data===3&&this.playing);if(e.data===1)this.fresh=false;const v=this.call('getVideoData');if(v?.title&&v.video_id===this.track.vid&&this.track.title!==v.title){this.track.title=v.title;this.track.by=v.author;saveLib();draw()}ui()},
-  onError:e=>{const m=YERR[e.data]||'無法播放';toast(m+'：'+(this.track?.title||''));this.err=m;this.playing=false;if(this.track){this.track.bad=m;draw()}if(tr?.to===this)endTr();ui()}}})})}
+  onError:e=>{const m=YERR[e.data]||'無法播放';toast(m+'：'+(this.track?.title||''));this.err=m;this.playing=false;if(this.track){this.track.bad=m;draw()}const mid=tr?.to===this;if(mid)endTr();this.fresh=false;ui();if(mid||(auto&&this.other.playing))preload(this).then(ok=>{if(ok&&mid)setTimeout(go,600)})}}})})}
  play(when=0){
   if(!this.track||this.playing)return;wake();this.fresh=false;
   if(this.yt)return void this.call('playVideo');
@@ -453,7 +453,7 @@ document.addEventListener('keydown',e=>{
 document.addEventListener('keyup',e=>{if(e.key===' '&&e.target.tagName==='BUTTON'&&!$('set').open&&S.keys.go===' ')e.preventDefault()});
 
 applySet();draw();
-$('ytnote').textContent='示範曲已經放上唱盤，按 A 的播放，再按「滑順切歌」。音樂檔只留在你的瀏覽器裡，重新整理後要再選一次。';
+$('ytnote').textContent='貼上連結後，按歌曲右邊的 A 或 B 放上唱盤，再按「滑順切歌」。音樂檔只留在你的瀏覽器裡，重新整理後要再選一次。';
 A.load(lib[0]).then(()=>B.load(lib[1]));
 requestAnimationFrame(frame);
 window.dj={A,B,go,get xf(){return xf},get tr(){return tr},S,analyse,synth,DEMO,ctx,setAuto};
